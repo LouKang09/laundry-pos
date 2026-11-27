@@ -127,11 +127,19 @@ export function AdminHistoricalOrder() {
         <div className="pos-left">
           <section className="panel">
             <div className="section-title"><h2><span className="step">1</span> Historical record</h2></div>
-            <Field label="Transaction date">
-              <input type="date" value={historicalDate} max={businessToday()} required onChange={(e) => setHistoricalDate(e.target.value)} />
-            </Field>
-            <Field label="Time received">
-              <input type="time" value={historicalTime} required step="60" max={historicalDate === businessToday() ? shopPaymentDateTime().slice(11, 16) : undefined} onChange={(e) => setHistoricalTime(e.target.value)} />
+            <Field label="Date and time received">
+              <input
+                type="datetime-local"
+                value={historicalDate && historicalTime ? `${historicalDate}T${historicalTime}` : ""}
+                max={shopPaymentDateTime()}
+                required
+                step="60"
+                onChange={(e) => {
+                  const [date = "", time = ""] = e.target.value.split("T");
+                  setHistoricalDate(date);
+                  setHistoricalTime(time.slice(0, 5));
+                }}
+              />
             </Field>
             {receivingInFuture && <ErrorBox message="Receiving date and time cannot be in the future." />}
             <Field label="Current / final stage">
