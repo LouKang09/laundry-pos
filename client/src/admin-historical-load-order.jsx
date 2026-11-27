@@ -49,6 +49,7 @@ export function AdminHistoricalOrder() {
     [addons, setAddons] = useState([]),
     [express, setExpress] = useState(false),
     [historicalDate, setHistoricalDate] = useState(previousBusinessDay()),
+    [historicalTime, setHistoricalTime] = useState(() => shopPaymentDateTime().slice(11, 16)),
     [status, setStatus] = useState("CLAIMED"),
     [payment, setPayment] = useState("CASH"),
     [paidAtLocal, setPaidAtLocal] = useState(""),
@@ -81,6 +82,7 @@ export function AdminHistoricalOrder() {
     return sum.add(new Decimal(item?.salePrice||0).mul(row.quantity||0));
   },new Decimal(0)));
   const claimedWithoutPayment = status === "CLAIMED" && isDeferredPayment(payment);
+  const receivingInFuture = `${historicalDate}T${historicalTime}` > shopPaymentDateTime();
 
   // One service may have multiple independent loads; never merge them silently.
   function addService(service, selectedExpress = express) {
@@ -128,6 +130,10 @@ export function AdminHistoricalOrder() {
             <Field label="Transaction date">
               <input type="date" value={historicalDate} max={businessToday()} required onChange={(e) => setHistoricalDate(e.target.value)} />
             </Field>
+            <Field label="Time received">
+              <input type="time" value={historicalTime} required step="60" max={historicalDate === businessToday() ? shopPaymentDateTime().slice(11, 16) : undefined} onChange={(e) => setHistoricalTime(e.target.value)} />
+            </Field>
+            {receivingInFuture && <ErrorBox message="Receiving date and time cannot be in the future." />}
             <Field label="Current / final stage">
               <select
                 value={status}
@@ -316,7 +322,7 @@ export function AdminHistoricalOrder() {
 
           <button
             className="primary full historical-save-button"
-            disabled={busy || scanBusy || !historicalDate || !customer || !lines.length || claimedWithoutPayment || priced.some((line) => line.pricing.total.lte(0)) || !validPaymentSelection(payment, reference, provider) ||
+            disabled={busy || scanBusy || !historicalDate || !historicalTime || receivingInFuture || !customer || !lines.length || claimedWithoutPayment || priced.some((line) => line.pricing.total.lte(0)) || !validPaymentSelection(payment, reference, provider) ||
               (!isDeferredPayment(payment) && (!paidAtLocal || paidAtLocal > shopPaymentDateTime() ||
                 paidAtLocal.slice(0,10) < historicalDate))}
             onClick={async () => {
@@ -326,6 +332,7 @@ export function AdminHistoricalOrder() {
                 const order = await post("/orders/historical", {
                   requestKey,
                   historicalDate,
+                  historicalTime,
                   customerId: customer.id,
                   status,
                   washingMachine: washingMachine.trim() || undefined,
@@ -369,7 +376,7 @@ export function AdminHistoricalOrder() {
           <h2>{saved.orderNumber}</h2>
           <p>{saved.customerName}</p>
           <div className="total"><span>Total</span><strong>{cash(saved.total)}</strong></div>
-          <p className="muted">Saved under {historicalDate} using the load-pricing model.</p>
+          <p className="muted">Saved with receiving date {historicalDate} and time {historicalTime} (shop local time).</p>
           <button className="primary" onClick={() => setSaved(null)}>Close</button>
         </Modal>
       )}
