@@ -2581,3 +2581,29 @@ td .actions {
 .claim-date-display { margin-top: 3px; }
 .claim-date-editor { border-color: #afd0cb; }
 .claim-date-editor .received-date-editor-grid { margin-top: 6px; }
+
+/* Desktop sidebar collapse and mobile drawer controls */
+.desktop-sidebar-toggle { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-right: 12px; }
+.topbar > span:first-of-type { margin-right: auto; }
+.sidebar-mobile-close, .sidebar-backdrop { display: none; }
+@media (min-width: 721px) {
+  .app > aside { transition: width .2s ease, padding .2s ease; }
+  .app > .workspace { transition: margin-left .2s ease, width .2s ease; }
+  .app.sidebar-collapsed > aside { width: 72px; padding-inline: 8px; }
+  .app.sidebar-collapsed > .workspace { margin-left: 72px; width: calc(100% - 72px); }
+  .sidebar-collapsed > aside .brand { justify-content: center; padding-inline: 0; }
+  .sidebar-collapsed > aside .brand > span:last-child, .sidebar-collapsed > aside .navlabel, .sidebar-collapsed > aside nav a > span, .sidebar-collapsed > aside nav a > kbd, .sidebar-collapsed > aside .account > div { display: none; }
+  .sidebar-collapsed > aside nav { scrollbar-width: thin; }
+  .sidebar-collapsed > aside nav a { justify-content: center; padding-inline: 0; }
+  .sidebar-collapsed > aside nav a > svg { flex-shrink: 0; }
+  .sidebar-collapsed > aside .account { flex-direction: column; padding-inline: 0; }
+  .sidebar-collapsed > aside .account > .icon { margin-left: 0; }
+}
+@media (max-width: 720px) {
+  .desktop-sidebar-toggle { display: none; }
+  .sidebar-mobile-close { display: inline-flex; align-items: center; justify-content: center; align-self: flex-end; background: transparent; border: 0; color: #cad6df; padding: 6px; cursor: pointer; }
+  .sidebar-backdrop { display: block; position: fixed; inset: 0; background: #061f2e66; border: 0; z-index: 29; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app > aside, .app > .workspace { transition: none; }
+}
