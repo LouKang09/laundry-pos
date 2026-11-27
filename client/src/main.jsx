@@ -27,6 +27,8 @@ import {
   Settings,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import { api, post, setCsrf } from "./api";
 import { Field, ErrorBox, Loading, SaveButton } from "./ui";
@@ -190,8 +192,14 @@ function Shell() {
     [settings, setSettings] = useState({ name: "Laundry POS" }),
     [notice, setNotice] = useState(""),
     [open, setOpen] = useState(false),
+    [collapsed, setCollapsed] = useState(() => {
+      try { return localStorage.getItem("laundry-sidebar-collapsed") === "true"; } catch { return false; }
+    }),
     [updateAvailable, setUpdateAvailable] = useState(false);
   const navigate = useNavigate();
+  useEffect(() => {
+    try { localStorage.setItem("laundry-sidebar-collapsed", String(collapsed)); } catch {}
+  }, [collapsed]);
   // An open SPA tab retains the exact JS bundle loaded at the time it opened.
   // Poll the deployed bundle fingerprint and surface an explicit refresh option.
   // Never refresh silently: staff may have an unsaved order in progress.
@@ -260,8 +268,10 @@ function Shell() {
     <Context.Provider
       value={{ user, admin, settings, setSettings, notify: setNotice }}
     >
-      <div className="app">
-        <aside className={open ? "open" : ""}>
+      <div className={`app${collapsed ? " sidebar-collapsed" : ""}`}>
+        {open && <button className="sidebar-backdrop" type="button" aria-label="Close navigation" onClick={() => setOpen(false)} />}
+        <aside id="main-navigation" className={open ? "open" : ""}>
+          <button type="button" className="sidebar-mobile-close" aria-label="Close navigation" onClick={() => setOpen(false)}><PanelLeftClose size={20} /></button>
           <NavLink to="/" className="brand">
             <span className="brand-mark">
               <img src={OFFICIAL_LOGO} alt="" />
@@ -281,6 +291,8 @@ function Shell() {
                   <NavLink
                     to={to}
                     end={to === "/"}
+                    title={admin && to === "/new" ? "Manual Add" : title}
+                    aria-label={admin && to === "/new" ? "Manual Add" : title}
                     onClick={() => setOpen(false)}
                   >
                     <Icon size={19} />
@@ -335,9 +347,14 @@ function Shell() {
             <button
               className="icon mobile-menu"
               aria-label="Open navigation"
+              aria-controls="main-navigation"
+              aria-expanded={open}
               onClick={() => setOpen(!open)}
             >
               <Menu />
+            </button>
+            <button type="button" className="icon desktop-sidebar-toggle" title={collapsed ? "Expand navigation" : "Collapse navigation"} aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} aria-controls="main-navigation" aria-expanded={!collapsed} onClick={() => setCollapsed(v => !v)}>
+              {collapsed ? <PanelLeftOpen size={21} /> : <PanelLeftClose size={21} />}
             </button>
             <span>YOUR DAILY WORKSPACE</span>
             <span>
