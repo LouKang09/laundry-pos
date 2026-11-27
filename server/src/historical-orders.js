@@ -16,6 +16,7 @@ const historicalOrderSchema = z
   .object({
     requestKey: z.string().uuid(),
     historicalDate: z.iso.date(),
+    historicalTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Enter a valid receiving time").optional(),
     customerId: text,
     washingMachine: z.string().trim().max(80).optional().transform((v) => v || null),
     status: z.enum(workflow),
@@ -80,12 +81,19 @@ historicalOrders.post("/historical", admin, async (req, res) => {
     if (total.gt("9999999999.99"))
       fail(400, "Order total exceeds the supported limit");
 
-    // Past entries use midday for stable calendar attribution. Today's manual
-    // entries use the actual current instant; noon may not have occurred yet.
+    // Interpret the selected receiving time in the shop timezone. Retain the
+    // legacy fallback for older clients that do not submit a time.
     const isToday = selectedDay.hasSame(today, "day");
-    const historicalAt = isToday
-      ? DateTime.now().setZone(cfg.timezone)
-      : selectedDay.plus({ hours: 12 });
+    const historicalAt = data.historicalTime
+      ? DateTime.fromISO(`${data.historicalDate}T${data.historicalTime}`, { zone: cfg.timezone })
+      : isToday
+        ? DateTime.now().setZone(cfg.timezone)
+        : selectedDay.plus({ hours: 12 });
+    if (!historicalAt.isValid || (data.historicalTime &&
+        historicalAt.toFormat("yyyy-MM-dd'T'HH:mm") !== `${data.historicalDate}T${data.historicalTime}`))
+      fail(400, "Invalid receiving date and time");
+    if (historicalAt.toMillis() > Date.now())
+      fail(400, "Receiving date and time cannot be in the future");
     const actualPaidAt = data.payment?.paidAtLocal
       ? await resolvePaymentTime(tx, data.payment.paidAtLocal, historicalAt.toJSDate())
       : null;
@@ -160,6 +168,8 @@ historicalOrders.post("/historical", admin, async (req, res) => {
     await audit(tx, req.user.id, "HISTORICAL_ORDER_CREATED", "Order", order.id, {
       orderNumber,
       historicalDate: data.historicalDate,
+      historicalTime: historicalAt.toFormat("HH:mm"),
+      receivedAt: historicalAt.toISO(),
       status: data.status,
       paymentMethod: data.payment?.method || "UNPAID",
       paymentProvider: data.payment?.provider || null,
