@@ -928,7 +928,7 @@ export function OrderList({ mode = "orders", deletedOnly = false }) {
         </section>
       )}
       <section className="panel">
-        <div className="filters">
+        <div className={mode === "transactions" && !deletedOnly ? "filters transaction-toolbar" : "filters"}>
           <SearchBox
             value={q}
             onChange={setQ}
