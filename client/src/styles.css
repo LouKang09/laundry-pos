@@ -2607,3 +2607,21 @@ td .actions {
 @media (prefers-reduced-motion: reduce) {
   .app > aside, .app > .workspace { transition: none; }
 }
+
+/* Transactions: align the nested activity date filters with the search and refresh controls. */
+.transaction-toolbar { align-items: center; gap: 12px; }
+.transaction-toolbar > .filters { margin: 0; min-width: 0; max-width: 100%; }
+.transaction-toolbar > .search { flex: 1 1 240px; min-width: min(240px, 100%); }
+.transaction-toolbar > .search,
+.transaction-toolbar > select,
+.transaction-toolbar > button,
+.transaction-toolbar > .filters > select,
+.transaction-toolbar > .filters > input { height: 46px; min-height: 46px; }
+.transaction-toolbar > .search > input { height: 44px; min-height: 0; padding-block: 0; }
+.transaction-toolbar > button[aria-label="Refresh orders"] { width: 46px; padding: 0; flex-shrink: 0; }
+.transaction-toolbar > .filters > input { flex: 1 1 auto; }
+@media (max-width: 720px) {
+  .transaction-toolbar > .search { flex-basis: 100%; }
+  .transaction-toolbar > .filters { flex: 1 1 100%; }
+  .transaction-toolbar > .filters > input { min-width: 130px; }
+}
