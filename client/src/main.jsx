@@ -30,7 +30,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import { api, post, setCsrf } from "./api";
+import { api, post, setCsrf, apiUrl, workspaceBase } from "./api";
 import { Field, ErrorBox, Loading, SaveButton } from "./ui";
 import { Customers, Tracking } from "./operations";
 import { Dashboard, OrderList, StaffQrWorkflow } from "./workflow";
@@ -209,7 +209,7 @@ function Shell() {
     let active = true;
     const checkVersion = async () => {
       try {
-        const response = await fetch("/api/app-version", {
+        const response = await fetch(apiUrl("/app-version"), {
           cache: "no-store",
           credentials: "same-origin",
         });
@@ -418,14 +418,14 @@ class AppErrorBoundary extends React.Component {
   }
   componentDidCatch(error, info) {
     console.error("Laundry POS page failed to render", error, info);
-    const path = window.location.pathname;
+    const path = window.location.pathname.slice(workspaceBase.length);
     const route = path.startsWith("/scan/")
       ? "staff-scan"
       : path.startsWith("/track/")
         ? "customer-track"
         : "other";
     try {
-      fetch("/api/client-errors", {
+      fetch(apiUrl("/client-errors"), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -456,7 +456,7 @@ class AppErrorBoundary extends React.Component {
             <button className="primary" onClick={() => window.location.reload()}>
               Refresh page
             </button>
-            <p><a href="/">Return to Laundry POS</a></p>
+            <p><a href={workspaceBase + "/"}>Return to Laundry POS</a></p>
           </section>
         </div>
       );
@@ -467,7 +467,7 @@ class AppErrorBoundary extends React.Component {
 
 createRoot(document.getElementById("root")).render(
   <AppErrorBoundary>
-    <BrowserRouter>
+    <BrowserRouter basename={workspaceBase || "/"}>
       <Routes>
         <Route path="/track/:token" element={<Tracking />} />
         <Route path="*" element={<Shell />} />
