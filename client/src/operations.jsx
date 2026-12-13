@@ -892,7 +892,7 @@ export function OrderDetail({ id, onClose, onChanged = () => {} }) {
                     className="text-button"
                     onClick={() =>
                       window.open(
-                        "/api/orders/" + id + "/payment-receipt",
+                        (window.location.pathname.match(/^\/w\/[a-z0-9][a-z0-9-]{2,39}(?=\/|$)/)?.[0] || "") + "/api/orders/" + id + "/payment-receipt",
                         "_blank",
                         "noopener,noreferrer",
                       )
