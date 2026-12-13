@@ -49,7 +49,7 @@ export function admin(req, res, next) {
 export function authRoutes(app) {
   app.get("/api/auth/setup-status", async (req, res) => {
     const available =
-      !!process.env.ADMIN_SETUP_KEY &&
+      !!(req.tenant ? req.tenant.setup_hash : process.env.ADMIN_SETUP_KEY) &&
       (await db.user.count({ where: { role: "ADMIN" } })) === 0;
     res.json({ available });
   });
@@ -72,11 +72,12 @@ export function authRoutes(app) {
         })
         .strict()
         .parse(req.body);
-      const configured = process.env.ADMIN_SETUP_KEY;
+      const configured = req.tenant ? req.tenant.setup_hash : process.env.ADMIN_SETUP_KEY;
+      if (req.tenant && input.email !== req.tenant.owner_email) fail(403, "Invalid owner email or setup key");
       if (
         !configured ||
         !crypto.timingSafeEqual(
-          Buffer.from(hash(configured), "hex"),
+          Buffer.from(req.tenant ? configured : hash(configured), "hex"),
           Buffer.from(hash(input.setupKey), "hex"),
         )
       )
@@ -137,7 +138,7 @@ export function authRoutes(app) {
         });
         await audit(tx, user.id, "LOGIN", "User", user.id);
       });
-      res.cookie("session", token, cookieOptions).json({
+      res.cookie("session", token, {...cookieOptions,path:req.tenantPath || "/"}).json({
         user: Object.fromEntries(
           Object.keys(userSelect).map((k) => [k, user[k]]),
         ),
@@ -154,7 +155,7 @@ export function authRoutes(app) {
       await audit(tx, req.user.id, "LOGOUT", "User", req.user.id);
     });
     res
-      .clearCookie("session", { ...cookieOptions, maxAge: undefined })
+      .clearCookie("session", { ...cookieOptions, path:req.tenantPath || "/", maxAge: undefined })
       .json({ ok: true });
   });
 }
