@@ -338,10 +338,10 @@ export function PosOrder() {
       {printJob && (
         <PosReceiptPrint
           data={printJob}
-          onClose={() => {
+          onClose={(confirmed) => {
             const orderNumber = printJob.orderNumber;
             setPrintJob(null);
-            notify(`Two-copy receipt print confirmed for ${orderNumber}`);
+            notify(confirmed ? `Two-copy receipt print confirmed for ${orderNumber}` : `Order ${orderNumber} saved. Receipt can be reprinted from Receipt Center.`);
           }}
         />
       )}
