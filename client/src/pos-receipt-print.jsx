@@ -259,7 +259,11 @@ async function rememberedPort() {
   try {
     if (localStorage.getItem(SERIAL_KEY) !== "yes") return null;
   } catch { return null; }
-  const ports = (await navigator.serial.getPorts()).filter(isBluetoothPort);
+  const granted = await navigator.serial.getPorts();
+  const bluetooth = granted.filter(isBluetoothPort);
+  // Android implementations may omit Bluetooth metadata on granted ports.
+  // Reuse only an explicitly authorized, unique port.
+  const ports = bluetooth.length ? bluetooth : (/Android/i.test(navigator.userAgent) ? granted : []);
   // Never guess if multiple paired printers are authorized.
   return ports.length === 1 ? (chosenPort = ports[0]) : null;
 }
@@ -325,14 +329,15 @@ export function PosReceiptPrint({ data, onClose }) {
     try {
       // requestPort must be invoked from the user's tap, before any await.
       if (choose) {
-        port = await navigator.serial.requestPort({ filters: [{ bluetoothServiceClassId: SPP_UUID }] });
+        port = await navigator.serial.requestPort();
         chosenPort = port;
         try { localStorage.setItem(SERIAL_KEY, "yes"); } catch {}
       } else {
         port = await rememberedPort();
       }
       if (!port) {
-        setStatus("Connect your printer once to enable automatic printing.");
+        setStatus("Choose your paired printer once to enable automatic printing. If the list is empty, open Printer settings for help.");
+        setShowSettings(true);
         setPhase("ready");
         return;
       }
@@ -361,7 +366,8 @@ export function PosReceiptPrint({ data, onClose }) {
       }
       setPrintError(startedCopy
         ? "Print interrupted on the " + (startedCopy === 1 ? "customer" : "staff") + " copy. Check the paper before reprinting; a partial copy may exist."
-        : error.name === "NotFoundError" ? "No printer selected. Connect BT-58D to continue."
+        : error.name === "NotFoundError" ? "No printer selected. If BT-58D is missing from the list, check Chrome Nearby devices permission and restart Chrome with Bluetooth already on."
+        : error.name === "SecurityError" || error.name === "NotAllowedError" ? "Chrome could not access Bluetooth. Allow Nearby devices in Android settings and allow serial-port access for this site."
         : "Could not connect: " + (error.message || "Check Bluetooth and close other printer apps."));
       setStatus("");
     } finally {
@@ -432,7 +438,7 @@ export function PosReceiptPrint({ data, onClose }) {
             <label>Printer method{" "}
               <select value={method} disabled={busy} onChange={e => changeMethod(e.target.value)}>
                 <option value="serial" disabled={!navigator.serial}>Direct Bluetooth</option>
-                <option value="rawbt-manual">Compatibility printer app</option>
+                <option value="rawbt-manual">Compatibility printer (RawBT)</option>
                 <option value="browser">Standard printing</option>
               </select>
             </label>
@@ -450,8 +456,12 @@ export function PosReceiptPrint({ data, onClose }) {
                 <option value={1}>Enhanced (recommended)</option><option value={2}>Extra light</option><option value={0}>Original</option>
               </select>
             </label>
-            {method === "serial" && <button className="secondary" disabled={busy} onClick={() => directPrint(0, true)}>Choose printer &amp; print</button>}
-            {method === "rawbt-manual" && <p className="muted">Compatibility mode may ask you to select a printer. It prints both copies continuously. For automatic separation, use Direct Bluetooth.</p>}
+            {method === "serial" && <>
+              <p className="muted">Choose BT-58D in Chrome's device list, not the printer-method menu. If it is missing: turn on Bluetooth, allow Nearby devices for Chrome in Android Settings, close RawBT, then force-stop and reopen Chrome. Pair the printer again if needed.</p>
+              <button className="secondary" disabled={busy} onClick={() => directPrint(0, true)}>Choose printer &amp; print</button>
+              <a href="https://support.google.com/chrome/answer/12576972" target="_blank" rel="noreferrer">Bluetooth and serial permission help</a>
+            </>}
+            {method === "rawbt-manual" && <p className="muted">Compatibility mode opens RawBT, which controls its own printer selection. It prints both copies continuously. For automatic separation without RawBT, use Direct Bluetooth when Chrome detects the printer.</p>}
           </div>
         )}
         {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
