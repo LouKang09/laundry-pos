@@ -23,8 +23,7 @@ export function ReceiptCenter() {
     [rev, setRev] = useState(0),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
-    [receipt, setReceipt] = useState(null),
-    [receiptCopy, setReceiptCopy] = useState(0);
+    [receipt, setReceipt] = useState(null);
   const { admin, notify } = useApp();
   const { data, error: loadError, loading } = useData(
     "/orders?view=customer&q=" + encodeURIComponent(q) + "&page=" + page,
@@ -32,7 +31,7 @@ export function ReceiptCenter() {
   );
   useEffect(() => setPage(1), [q]);
 
-  async function printOrder(order, copy = 0) {
+  async function printOrder(order) {
     setBusy(order.id);
     setError("");
     try {
@@ -40,7 +39,6 @@ export function ReceiptCenter() {
         ? `/orders/${order.id}/receipt`
         : `/orders/${order.id}/staff-receipt`;
       const result = await post(path);
-      setReceiptCopy(copy);
       setReceipt(result);
       setRev((v) => v + 1);
     } catch (e) {
@@ -117,16 +115,6 @@ export function ReceiptCenter() {
                           ? "Reprint"
                           : "Print receipt"}
                     </button>
-                    {!!o.printCount && (
-                      <div className="actions" style={{ flexWrap: "wrap", marginTop: 6 }}>
-                        <button className="secondary" disabled={!!busy} onClick={() => printOrder(o, 1)}>
-                          <Printer size={15} /> Customer copy
-                        </button>
-                        <button className="secondary" disabled={!!busy} onClick={() => printOrder(o, 2)}>
-                          <Printer size={15} /> Staff copy
-                        </button>
-                      </div>
-                    )}
                   </td>
                 </tr>
               ))}
@@ -137,7 +125,7 @@ export function ReceiptCenter() {
           <Empty>No transactions found.</Empty>
         )}
       </section>
-      {receipt && <PosReceiptPrint data={receipt} initialCopy={receiptCopy} onClose={() => setReceipt(null)} />}
+      {receipt && <PosReceiptPrint data={receipt} onClose={() => setReceipt(null)} />}
     </>
   );
 }
