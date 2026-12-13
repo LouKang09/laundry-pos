@@ -17,6 +17,8 @@ import { reporting } from "./reports.js";
 import { cashFlow } from "./cash-flow.js";
 import { salesAnalytics } from "./sales-analytics.js";
 import { z, customerSchema, pageNumber } from "./validation.js";
+import { commercialMode, installCommercial } from "./commercial.js";
+import { baseDb } from "./db.js";
 export const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
@@ -58,8 +60,13 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "5mb" }), cookieParser());
+installCommercial(app);
 app.get("/health", async (req, res) => {
   try {
+    if (commercialMode) {
+      await baseDb.$queryRaw`SELECT COUNT(*) FROM commercial_workspaces`;
+      return res.json({status:"ok",database:"connected",schema:"commercial-registry-ready"});
+    }
     const [migrations] = await db.$queryRaw`
       SELECT COUNT(*)::int AS applied FROM "_prisma_migrations"
       WHERE migration_name IN ('202609130001_initial', '202609130002_database_guards')
