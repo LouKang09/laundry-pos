@@ -945,13 +945,17 @@ orders.post("/:id/receipt", admin, async (req, res) => {
   const trackingUrl = `${base}/track/${result.trackingToken}`;
   const staffWorkflowUrl = `${base}/scan/${result.trackingToken}`;
   const customerQr = await QRCode.toDataURL(trackingUrl, {
-    width: 220,
-    margin: 1,
+    scale: 8,
+    margin: 4,
   });
   const staffQr = await QRCode.toDataURL(staffWorkflowUrl, {
-    width: 220,
-    margin: 1,
+    scale: 8,
+    margin: 4,
   });
+  const qrMatrix = (url) => {
+    const m = QRCode.create(url).modules;
+    return Array.from({ length: m.size }, (_, y) => Array.from({ length: m.size }, (_, x) => m.get(y, x) ? '1' : '0').join(''));
+  };
   res.json({
     ...result,
     qr: customerQr,
@@ -959,6 +963,8 @@ orders.post("/:id/receipt", admin, async (req, res) => {
     staffQr,
     trackingUrl,
     staffWorkflowUrl,
+    customerQrMatrix: qrMatrix(trackingUrl),
+    staffQrMatrix: qrMatrix(staffWorkflowUrl),
   });
 });
 export async function publicTracking(req, res) {
