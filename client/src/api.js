@@ -1,3 +1,5 @@
+export const workspaceBase = window.location.pathname.match(/^\/w\/[a-z0-9][a-z0-9-]{2,39}(?=\/|$)/)?.[0] || "";
+export const apiUrl = path => workspaceBase + "/api" + path;
 // CSRF tokens remain in memory. Refresh from the authenticated, same-origin
 // session immediately before protected mutations, including logout.
 let csrfToken = "";
@@ -10,7 +12,7 @@ export function setCsrf(value, userId = null) {
 }
 
 async function send(path, options = {}) {
-  const res = await fetch("/api" + path, {
+  const res = await fetch(apiUrl(path), {
     credentials: "include",
     ...options,
     headers: {
@@ -32,7 +34,7 @@ async function send(path, options = {}) {
 async function refreshSecurityToken() {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
-      const res = await fetch("/api/auth/me", {
+      const res = await fetch(apiUrl("/auth/me"), {
         method: "GET",
         credentials: "include",
         cache: "no-store",
