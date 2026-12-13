@@ -73,6 +73,11 @@ const subscriptionInput = z.object({
 export function installCommercial(app) {
   if (!commercialMode) return;
   app.get("/commercial",(_req,res)=>res.sendFile(fileURLToPath(new URL("./commercial-portal.html",import.meta.url))));
+  app.get("/commercial/open",(req,res)=>{
+    const slug=String(req.query.workspace||"").trim().toLowerCase();
+    if(!slugPattern.test(slug)) return res.status(400).send("Invalid workspace code");
+    res.redirect("/w/"+slug+"/");
+  });
   app.get("/",(_req,res)=>res.redirect("/commercial"));
   app.get("/admin-control",(_req,res)=>res.sendFile(fileURLToPath(new URL("./commercial-admin.html",import.meta.url))));
   app.get("/admin-control.js",(_req,res)=>res.type("application/javascript").sendFile(fileURLToPath(new URL("./commercial-admin.js",import.meta.url))));
@@ -144,6 +149,7 @@ export function installCommercial(app) {
   });
   app.use("/admin-control/api",(_req,res)=>res.status(404).json({error:"Unknown endpoint"}));
   // Route all business queries through a dedicated database. No default database fallback.
+  app.use("/w",rateLimit({windowMs:60000,limit:600,standardHeaders:"draft-8",legacyHeaders:false}));
   app.use(async(req,res,next)=>{
     const match=req.path.match(/^\/w\/([a-z0-9][a-z0-9-]{2,39})(?=\/|$)/);
     if (!match) {
