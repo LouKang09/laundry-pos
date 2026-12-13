@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Printer, RotateCcw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Printer } from "lucide-react";
 import { OFFICIAL_LOGO } from "./brand";
 import { cash, date } from "./ui";
 import { paymentLabel, paymentArrangementLabel } from "./payment-flow";
@@ -90,9 +90,10 @@ const PRINT_METHOD_KEY = "laundry.receipt.printMethod";
 function preferredMethod() {
   try {
     const saved = localStorage.getItem(PRINT_METHOD_KEY);
-    if (saved === "rawbt" || saved === "browser") return saved;
+    if (saved === "serial" || saved === "browser" || saved === "rawbt-manual") return saved;
+    if (saved === "rawbt") return navigator.serial ? "serial" : "rawbt-manual";
   } catch {}
-  return /Android/i.test(navigator.userAgent) ? "rawbt" : "browser";
+  return /Android/i.test(navigator.userAgent) ? (navigator.serial ? "serial" : "rawbt-manual") : "browser";
 }
 function rememberMethod(method) {
   try { localStorage.setItem(PRINT_METHOD_KEY, method); } catch {}
@@ -169,7 +170,7 @@ function thermalQr(matrix, width = 384, compensation = 1) {
   // GS v 0: normal-size, 1-bit monochrome raster (no grayscale/dithering).
   return [29, 118, 48, 0, stride & 255, stride >> 8, height & 255, height >> 8, ...raster];
 }
-function rawBtIntent(order, width = 384, compensation = 1, copies = [1, 2]) {
+function receiptBytes(order, width = 384, compensation = 1, copies = [1, 2]) {
   const cols = width === 576 ? 48 : 32;
   const bytes = [27, 64, 27, 97, 0];
   const line = (value = "") => {
@@ -228,6 +229,10 @@ function rawBtIntent(order, width = 384, compensation = 1, copies = [1, 2]) {
     align(0); line(); line(); line();
     if (customer && copies.length > 1) { rule(); line(); }
   }
+  return Uint8Array.from(bytes);
+}
+function rawBtIntent(order, width = 384, compensation = 1, copies = [1, 2]) {
+  const bytes = receiptBytes(order, width, compensation, copies);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.slice(i, i + 4096));
   return "intent:base64," + btoa(binary) + "#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;";
@@ -237,10 +242,58 @@ function testRawBtIntent() {
   return "intent:base64," + btoa(String.fromCharCode(...bytes)) + "#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;";
 }
 
-export function PosReceiptPrint({ data, onClose, initialCopy = 0 }) {
+// Direct SPP uses the exact same ESC/POS payload as the working Android bridge.
+const SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
+const SERIAL_KEY = "laundry.receipt.bluetoothGranted";
+let chosenPort = null;
+let serialBusy = false;
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+function isBluetoothPort(port) {
+  const info = port.getInfo();
+  return String(info.bluetoothServiceClassId || "").toLowerCase() === SPP_UUID ||
+    info.bluetoothServiceClassId === 0x1101 || String(info.bluetoothServiceClassId || "") === "4353";
+}
+async function rememberedPort() {
+  if (!navigator.serial) return null;
+  if (chosenPort) return chosenPort;
+  try {
+    if (localStorage.getItem(SERIAL_KEY) !== "yes") return null;
+  } catch { return null; }
+  const ports = (await navigator.serial.getPorts()).filter(isBluetoothPort);
+  // Never guess if multiple paired printers are authorized.
+  return ports.length === 1 ? (chosenPort = ports[0]) : null;
+}
+function paperDuration(bytes) {
+  // Estimate mechanical drain from line feeds and raster rows, not payload
+  // transfer alone. This printer does not expose a verified completion signal.
+  let dots = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 29 && bytes[i+1] === 118 && bytes[i+2] === 48 && i+7 < bytes.length) {
+      const stride = bytes[i+4] + 256*bytes[i+5];
+      const rows = bytes[i+6] + 256*bytes[i+7];
+      dots += rows;
+      i += 7 + stride*rows;
+    } else if (bytes[i] === 10) dots += 32;
+    else if (bytes[i] === 27 && [97,69].includes(bytes[i+1])) i += 2;
+    else if (bytes[i] === 27 && bytes[i+1] === 64) i++;
+  }
+  // Conservative assumption: 35 mm/s, 8 dots/mm on a 58 mm head.
+  return Math.ceil(dots / 280 * 1000) + 500;
+}
+async function writeReceipt(writer, bytes) {
+  const started = Date.now();
+  for (let i = 0; i < bytes.length; i += 256) {
+    await writer.write(bytes.slice(i, i+256));
+    if (i+256 < bytes.length) await delay(25);
+  }
+  await delay(Math.max(0, paperDuration(bytes) - (Date.now()-started)));
+}
+
+export function PosReceiptPrint({ data, onClose }) {
   const [method, setMethod] = useState(preferredMethod);
-  const [phase, setPhase] = useState(() => preferredMethod() === "rawbt" ? "ready" : "printing");
+  const [phase, setPhase] = useState(() => preferredMethod() === "browser" ? "printing" : "ready");
   const [printError, setPrintError] = useState("");
+  const [status, setStatus] = useState("");
   const [width, setWidth] = useState(() => {
     try { return localStorage.getItem("laundry.receipt.paper") === "80" ? 576 : 384; } catch { return 384; }
   });
@@ -250,90 +303,102 @@ export function PosReceiptPrint({ data, onClose, initialCopy = 0 }) {
       return saved === "0" ? 0 : saved === "2" ? 2 : 1;
     } catch { return 1; }
   });
-  const [tearOff, setTearOff] = useState(() => {
-    try { return localStorage.getItem("laundry.receipt.tearOff") !== "off"; } catch { return true; }
-  });
-  const [secondsLeft, setSecondsLeft] = useState(3);
+  const [browserCopy, setBrowserCopy] = useState(0);
+  const [showSettings, setShowSettings] = useState(false);
   const autoAttempt = useRef(false);
-  const autoStaffAttempt = useRef(false);
-  const [lastCopy, setLastCopy] = useState(initialCopy);
-  const [browserCopy, setBrowserCopy] = useState(initialCopy);
-  function launchRawBt(copy = initialCopy, sequence = !initialCopy) {
+  const active = useRef(false);
+  const busy = phase === "sending";
+  async function directPrint(copy = 0, choose = false) {
+    if (active.current || serialBusy) return;
+    if (!navigator.serial) {
+      setPrintError("Direct Bluetooth is unavailable in this browser. Update Chrome or use the compatibility printer.");
+      return;
+    }
+    active.current = true;
+    serialBusy = true;
+    setPhase("sending");
+    setPrintError("");
+    setStatus("Connecting to printer…");
+    let port, writer, opened = false;
+    let startedCopy = 0;
+    let failed = false;
     try {
-      const firstOfSequence = sequence && !copy && tearOff;
-      const copies = firstOfSequence ? [1] : copy ? [copy] : [1, 2];
-      const intent = rawBtIntent(data, width, compensation, copies);
-      setPrintError("");
-      setLastCopy(firstOfSequence ? 0 : copy);
-      if (firstOfSequence) {
-        autoStaffAttempt.current = false;
-        setSecondsLeft(3);
-        setPhase("tear-wait");
+      // requestPort must be invoked from the user's tap, before any await.
+      if (choose) {
+        port = await navigator.serial.requestPort({ filters: [{ bluetoothServiceClassId: SPP_UUID }] });
+        chosenPort = port;
+        try { localStorage.setItem(SERIAL_KEY, "yes"); } catch {}
       } else {
-        setPhase("sent");
+        port = await rememberedPort();
       }
-      window.location.href = intent;
+      if (!port) {
+        setStatus("Connect your printer once to enable automatic printing.");
+        setPhase("ready");
+        return;
+      }
+      const jobs = (copy ? [copy] : [1, 2]).map(n => ({ n, bytes: receiptBytes(data, width, compensation, [n]) }));
+      await port.open({ baudRate: 9600, bufferSize: 4096 });
+      opened = true;
+      writer = port.writable.getWriter();
+      for (let index = 0; index < jobs.length; index++) {
+        const job = jobs[index];
+        if (index) {
+          for (let seconds = 3; seconds > 0; seconds--) {
+            setStatus("Tear off customer copy — " + seconds + "s");
+            await delay(1000);
+          }
+        }
+        startedCopy = job.n;
+        setStatus(job.n === 1 ? "Printing customer copy…" : "Printing staff copy…");
+        await writeReceipt(writer, job.bytes);
+      }
+      setStatus(copy ? "Selected copy sent. Check your receipt." : "Both copies sent. Check your receipts.");
     } catch (error) {
-      setPrintError(error.message || "Could not open RawBT.");
-      setPhase(copy === 2 ? "staff-ready" : "ready");
+      failed = true;
+      if (!opened && error.name !== "NotFoundError") {
+        chosenPort = null;
+        try { localStorage.removeItem(SERIAL_KEY); } catch {}
+      }
+      setPrintError(startedCopy
+        ? "Print interrupted on the " + (startedCopy === 1 ? "customer" : "staff") + " copy. Check the paper before reprinting; a partial copy may exist."
+        : error.name === "NotFoundError" ? "No printer selected. Connect BT-58D to continue."
+        : "Could not connect: " + (error.message || "Check Bluetooth and close other printer apps."));
+      setStatus("");
+    } finally {
+      if (writer) writer.releaseLock();
+      if (opened) { try { await port.close(); } catch {} }
+      active.current = false;
+      serialBusy = false;
+      setPhase(startedCopy ? "sent" : "ready");
+      if (failed && !startedCopy) setShowSettings(true);
     }
   }
+  function compatibilityPrint(copy = 0) {
+    try {
+      const intent = rawBtIntent(data, width, compensation, copy ? [copy] : [1, 2]);
+      setPrintError("");
+      setStatus(copy ? "Selected copy handed to printer app." : "Both copies handed to printer app. This mode prints continuously.");
+      setPhase("sent");
+      window.location.href = intent;
+    } catch (error) { setPrintError(error.message || "Could not open printer app."); }
+  }
   useEffect(() => {
-    if (phase !== "tear-wait") return undefined;
-    // RawBT provides no physical completion callback. When it takes focus,
-    // restart the three-second window on return to the POS. Otherwise count
-    // from the initial dispatch. Never send a second job from a hidden tab.
-    let deadline = Date.now() + 3000;
-    let hidden = document.visibilityState === "hidden";
-    const visibility = () => {
-      hidden = document.visibilityState === "hidden";
-      deadline = Date.now() + 3000;
-      setSecondsLeft(3);
-    };
-    const tick = () => {
-      if (hidden || document.visibilityState === "hidden" || autoStaffAttempt.current) return;
-      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setSecondsLeft(remaining);
-      if (remaining) return;
-      autoStaffAttempt.current = true;
-      // A timer-driven Android intent may be rejected by Chrome. Attempt once
-      // only, then expose manual individual reprint buttons (no silent retries).
-      try {
-        const intent = rawBtIntent(data, width, compensation, [2]);
-        setLastCopy(0);
-        setPhase("sent");
-        window.location.href = intent;
-      } catch (error) {
-        setPrintError(error.message || "Automatic staff print could not start.");
-        setPhase("staff-ready");
-      }
-    };
-    document.addEventListener("visibilitychange", visibility);
-    const timer = window.setInterval(tick, 100);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  }, [phase, data, width, compensation]);
-  useEffect(() => {
-    if (method !== "rawbt" || phase !== "ready" || autoAttempt.current) return;
+    if (autoAttempt.current || phase !== "ready") return;
     autoAttempt.current = true;
-    // Chrome can require a fresh tap after an asynchronous receipt request.
-    // Never try again automatically: that could duplicate physical receipts.
-    if (navigator.userActivation?.isActive) launchRawBt();
+    if (method === "serial") {
+      // Reuse a granted printer without another picker or external intent.
+      directPrint();
+    } else if (method === "rawbt-manual" && navigator.userActivation?.isActive) {
+      compatibilityPrint();
+    }
   }, [method, phase]);
   useEffect(() => {
     if (method !== "browser" || phase !== "printing") return undefined;
     const afterPrint = () => setPhase("confirm");
     window.addEventListener("afterprint", afterPrint);
     const timer = window.setTimeout(() => {
-      try {
-        if (typeof window.print !== "function") throw new Error("Printing not supported");
-        window.print();
-      } catch {
-        setPrintError("The browser print dialog could not be opened.");
-        setPhase("error");
-      }
+      try { window.print(); }
+      catch { setPrintError("Could not open the print dialog."); setPhase("error"); }
     }, 350);
     return () => {
       window.clearTimeout(timer);
@@ -341,131 +406,68 @@ export function PosReceiptPrint({ data, onClose, initialCopy = 0 }) {
     };
   }, [method, phase]);
   function changeMethod(next) {
-    if (phase === "tear-wait") return;
+    if (busy) return;
     autoAttempt.current = true;
     rememberMethod(next);
     setMethod(next);
     setPrintError("");
-    setBrowserCopy(initialCopy);
-    setPhase(next === "rawbt" ? "ready" : "browser-ready");
+    setStatus("");
+    setPhase("ready");
+  }
+  function printCopy(copy) {
+    if (method === "serial") directPrint(copy);
+    else if (method === "rawbt-manual") compatibilityPrint(copy);
+    else { setBrowserCopy(copy); setPhase("printing"); }
   }
   return (
     <div className="pos-print-overlay">
       <div className="pos-print-controls">
         <div className="pos-print-instructions">
           <Printer size={20} />
-          <div>
-            <strong>{initialCopy === 1 ? "Reprint customer copy" : initialCopy === 2 ? "Reprint staff copy" : "Print 2 receipt copies"}</strong>
-            <small>{data.orderNumber} · one Customer Copy and one Staff Copy</small>
-          </div>
+          <div><strong>Print receipt</strong><small>{data.orderNumber} · Customer and staff copies</small></div>
+          <button className="secondary" disabled={busy} onClick={() => setShowSettings(v => !v)}>Printer settings</button>
         </div>
-        <div className="actions" style={{ flexWrap: "wrap" }}>
-          <button className={method === "rawbt" ? "primary" : "secondary"} disabled={phase === "tear-wait"} onClick={() => changeMethod("rawbt")}>RawBT direct</button>
-          <button className={method === "browser" ? "primary" : "secondary"} disabled={phase === "tear-wait"} onClick={() => changeMethod("browser")}>Standard printing</button>
-        </div>
-        {method === "rawbt" && (
+        {showSettings && (
           <div className="pos-print-feedback">
-            <p>Direct Bluetooth printing through RawBT. No Android print preview is requested.</p>
-            <label>Paper size{" "}
-              <select value={width} disabled={phase === "tear-wait"} onChange={e => {
-                const next = Number(e.target.value);
-                setWidth(next);
-                try { localStorage.setItem("laundry.receipt.paper", next === 576 ? "80" : "58"); } catch {}
-              }}>
-                <option value={384}>58 mm</option>
-                <option value={576}>80 mm</option>
+            <label>Printer method{" "}
+              <select value={method} disabled={busy} onChange={e => changeMethod(e.target.value)}>
+                <option value="serial" disabled={!navigator.serial}>Direct Bluetooth</option>
+                <option value="rawbt-manual">Compatibility printer app</option>
+                <option value="browser">Standard printing</option>
               </select>
+            </label>
+            <label>Paper size{" "}
+              <select value={width} disabled={busy} onChange={e => {
+                const next = Number(e.target.value); setWidth(next);
+                try { localStorage.setItem("laundry.receipt.paper", next === 576 ? "80" : "58"); } catch {}
+              }}><option value={384}>58 mm</option><option value={576}>80 mm</option></select>
             </label>
             <label>QR print clarity{" "}
-              <select value={compensation} disabled={phase === "tear-wait"} onChange={e => {
-                const next = Number(e.target.value);
-                setCompensation(next);
+              <select value={compensation} disabled={busy} onChange={e => {
+                const next = Number(e.target.value); setCompensation(next);
                 try { localStorage.setItem("laundry.receipt.qrCompensation", String(next)); } catch {}
               }}>
-                <option value={1}>Enhanced (recommended)</option>
-                <option value={2}>Extra light (for merging dots)</option>
-                <option value={0}>Original (no compensation)</option>
+                <option value={1}>Enhanced (recommended)</option><option value={2}>Extra light</option><option value={0}>Original</option>
               </select>
             </label>
-            <label>Copy separation{" "}
-              <select value={tearOff ? "on" : "off"} disabled={phase !== "ready"} onChange={e => {
-                const next = e.target.value === "on";
-                setTearOff(next);
-                try { localStorage.setItem("laundry.receipt.tearOff", next ? "on" : "off"); } catch {}
-              }}>
-                <option value="on">Automatic 3-second tear-off pause</option>
-                <option value="off">Print both continuously</option>
-              </select>
-            </label>
-            {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
-            {phase === "tear-wait" ? (
-              <>
-                <p role="status" aria-live="polite"><strong>Customer copy sent. Staff copy in {secondsLeft} second{secondsLeft === 1 ? "" : "s"}</strong></p>
-                <p className="muted">Tear off the first copy when it finishes. Keep Laundry POS open; RawBT does not report physical completion.</p>
-                <div className="actions">
-                  <button className="secondary" onClick={() => setPhase("staff-ready")}>Cancel automatic staff print</button>
-                </div>
-              </>
-            ) : phase === "staff-ready" || phase === "sent" ? (
-              <>
-                <p>{phase === "staff-ready"
-                  ? "Automatic staff print was not completed or was cancelled. Print it below when ready."
-                  : lastCopy
-                    ? (lastCopy === 1 ? "Customer copy sent. " : "Staff copy sent. ") + "Check that it printed successfully."
-                    : "Both print launches requested. If Android blocked the staff copy, use Reprint staff copy below. Check both receipts before confirming."}</p>
-                <div className="actions" style={{ flexWrap: "wrap" }}>
-                  <button className="secondary" onClick={() => launchRawBt(1, false)}><Printer size={17} /> Reprint customer copy</button>
-                  <button className="secondary" onClick={() => launchRawBt(2, false)}><Printer size={17} /> Reprint staff copy</button>
-                  <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
-                  <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> {initialCopy ? "Confirm printed" : "Yes, both printed"}</button>
-                </div>
-              </>
-            ) : (
-              <div className="actions" style={{ flexWrap: "wrap" }}>
-                <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
-                <button className="secondary" onClick={() => { window.location.href = testRawBtIntent(); }}>Test print</button>
-                <button className="primary" onClick={() => launchRawBt()}><Printer size={17} /> {initialCopy === 1 ? "Print customer copy" : initialCopy === 2 ? "Print staff copy" : "Print"}</button>
-                {!initialCopy && <>
-                  <button className="secondary" onClick={() => launchRawBt(1, false)}>Customer copy only</button>
-                  <button className="secondary" onClick={() => launchRawBt(2, false)}>Staff copy only</button>
-                </>}
-              </div>
-            )}
+            {method === "serial" && <button className="secondary" disabled={busy} onClick={() => directPrint(0, true)}>Choose printer &amp; print</button>}
+            {method === "rawbt-manual" && <p className="muted">Compatibility mode may ask you to select a printer. It prints both copies continuously. For automatic separation, use Direct Bluetooth.</p>}
           </div>
         )}
-        {method === "browser" && phase === "browser-ready" && (
-          <div className="actions">
-            <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
-            <button className="primary" onClick={() => setPhase("printing")}><Printer size={17} /> Open print dialog</button>
+        {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
+        {status && <p role="status" aria-live="polite"><strong>{status}</strong></p>}
+        {busy ? <p className="muted">Keep this page open until printing finishes.</p> :
+          phase === "printing" ? <button className="secondary" onClick={() => setPhase("confirm")}>I closed the print dialog</button> :
+          <div className="actions" style={{ flexWrap: "wrap" }}>
+            {phase === "ready" || phase === "error" ? <>
+              {method === "serial" && <button className="secondary" onClick={() => directPrint(0, true)}>Connect printer &amp; print</button>}
+              <button className="primary" onClick={() => printCopy(0)}><Printer size={17} /> Print</button>
+            </> : <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> Confirm printed</button>}
+            <button className="secondary" onClick={() => printCopy(1)}><Printer size={17} /> Reprint customer copy</button>
+            <button className="secondary" onClick={() => printCopy(2)}><Printer size={17} /> Reprint staff copy</button>
+            <button className="secondary" onClick={() => onClose(false)}>Close</button>
           </div>
-        )}
-        {method === "browser" && phase === "printing" && (
-          <div className="pos-print-feedback">
-            <p>The print dialog should open automatically. Select your receipt printer and print both pages.</p>
-            <button className="secondary" onClick={() => setPhase("confirm")}>I closed the print dialog</button>
-          </div>
-        )}
-        {method === "browser" && phase === "confirm" && (
-          <div className="pos-print-feedback">
-            <p>{browserCopy ? "Did the selected receipt print successfully?" : "Did both receipt copies print successfully?"}</p>
-            <div className="actions">
-              <button className="secondary" onClick={() => {
-                setPrintError("Printing was not completed. Check that the printer is powered on, has paper and is selected.");
-                setPhase("error");
-              }}>No — printer failed</button>
-              <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> {browserCopy ? "Confirm printed" : "Yes, both printed"}</button>
-            </div>
-          </div>
-        )}
-        {method === "browser" && phase === "error" && (
-          <div className="pos-print-feedback pos-print-error" role="alert">
-            <p><AlertTriangle size={18} /> {printError}</p>
-            <div className="actions">
-              <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
-              <button className="primary" onClick={() => { setPrintError(""); setPhase("printing"); }}><RotateCcw size={17} /> Try again</button>
-            </div>
-          </div>
-        )}
+        }
       </div>
       {method === "browser" && <div className="pos-print-pages">
         {browserCopy !== 2 && <ReceiptCopy data={data} copy={1} />}
