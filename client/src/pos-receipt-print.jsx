@@ -85,7 +85,7 @@ function ReceiptCopy({ data: order, copy }) {
   );
 }
 
-// Direct Android printing: a single ESC/POS job containing both copies.
+// Direct Android printing: individual receipt jobs for a manual tear-off pause, or a combined job.
 const PRINT_METHOD_KEY = "laundry.receipt.printMethod";
 function preferredMethod() {
   try {
@@ -169,7 +169,7 @@ function thermalQr(matrix, width = 384, compensation = 1) {
   // GS v 0: normal-size, 1-bit monochrome raster (no grayscale/dithering).
   return [29, 118, 48, 0, stride & 255, stride >> 8, height & 255, height >> 8, ...raster];
 }
-function rawBtIntent(order, width = 384, compensation = 1) {
+function rawBtIntent(order, width = 384, compensation = 1, copies = [1, 2]) {
   const cols = width === 576 ? 48 : 32;
   const bytes = [27, 64, 27, 97, 0];
   const line = (value = "") => {
@@ -181,7 +181,7 @@ function rawBtIntent(order, width = 384, compensation = 1) {
   const bold = (on) => bytes.push(27, 69, on ? 1 : 0);
   const align = (n) => bytes.push(27, 97, n);
   const rule = () => line("-".repeat(cols));
-  for (let copy = 1; copy <= 2; copy++) {
+  for (const copy of copies) {
     const customer = copy === 1;
     align(1); bold(true);
     line(order.business?.name || "Laundry POS");
@@ -226,7 +226,7 @@ function rawBtIntent(order, width = 384, compensation = 1) {
     line(); align(1);
     line(customer ? "Scan QR to check laundry status. Keep this copy for pickup." : "Staff: scan workflow QR while signed in to advance the next phase.");
     align(0); line(); line(); line();
-    if (customer) { rule(); line(); }
+    if (customer && copies.length > 1) { rule(); line(); }
   }
   let binary = "";
   for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.slice(i, i + 4096));
@@ -250,18 +250,39 @@ export function PosReceiptPrint({ data, onClose }) {
       return saved === "0" ? 0 : saved === "2" ? 2 : 1;
     } catch { return 1; }
   });
+  const [tearOff, setTearOff] = useState(() => {
+    try { return localStorage.getItem("laundry.receipt.tearOff") !== "off"; } catch { return true; }
+  });
+  const [secondsLeft, setSecondsLeft] = useState(3);
   const autoAttempt = useRef(false);
-  function launchRawBt() {
+  function launchRawBt(copy = tearOff ? 1 : 0) {
     try {
-      const intent = rawBtIntent(data, width, compensation);
+      const intent = rawBtIntent(data, width, compensation, copy ? [copy] : [1, 2]);
       setPrintError("");
-      setPhase("sent");
+      setPhase(copy === 1 ? "customer-sent" : "sent");
       window.location.href = intent;
     } catch (error) {
       setPrintError(error.message || "Could not open RawBT.");
-      setPhase("ready");
+      setPhase(copy === 2 ? "staff-ready" : "ready");
     }
   }
+  function startTearOff() {
+    setSecondsLeft(3);
+    setPhase("tear-wait");
+  }
+  useEffect(() => {
+    if (phase !== "tear-wait") return undefined;
+    // Start only after the operator confirms the customer copy has finished.
+    // RawBT intents have no physical print-completion callback.
+    const deadline = Date.now() + 3000;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (!remaining) setPhase("staff-ready");
+    };
+    const timer = window.setInterval(tick, 100);
+    return () => window.clearInterval(timer);
+  }, [phase]);
   useEffect(() => {
     if (method !== "rawbt" || phase !== "ready" || autoAttempt.current) return;
     autoAttempt.current = true;
@@ -288,6 +309,7 @@ export function PosReceiptPrint({ data, onClose }) {
     };
   }, [method, phase]);
   function changeMethod(next) {
+    if (["customer-sent", "tear-wait", "staff-ready"].includes(phase)) return;
     autoAttempt.current = true;
     rememberMethod(next);
     setMethod(next);
@@ -305,8 +327,8 @@ export function PosReceiptPrint({ data, onClose }) {
           </div>
         </div>
         <div className="actions" style={{ flexWrap: "wrap" }}>
-          <button className={method === "rawbt" ? "primary" : "secondary"} onClick={() => changeMethod("rawbt")}>RawBT direct</button>
-          <button className={method === "browser" ? "primary" : "secondary"} onClick={() => changeMethod("browser")}>Standard printing</button>
+          <button className={method === "rawbt" ? "primary" : "secondary"} disabled={["customer-sent", "tear-wait", "staff-ready"].includes(phase)} onClick={() => changeMethod("rawbt")}>RawBT direct</button>
+          <button className={method === "browser" ? "primary" : "secondary"} disabled={["customer-sent", "tear-wait", "staff-ready"].includes(phase)} onClick={() => changeMethod("browser")}>Standard printing</button>
         </div>
         {method === "rawbt" && (
           <div className="pos-print-feedback">
@@ -332,12 +354,42 @@ export function PosReceiptPrint({ data, onClose }) {
                 <option value={0}>Original (no compensation)</option>
               </select>
             </label>
+            <label>Copy separation{" "}
+              <select value={tearOff ? "on" : "off"} disabled={phase !== "ready"} onChange={e => {
+                const next = e.target.value === "on";
+                setTearOff(next);
+                try { localStorage.setItem("laundry.receipt.tearOff", next ? "on" : "off"); } catch {}
+              }}>
+                <option value="on">3-second tear-off pause</option>
+                <option value="off">Print both continuously</option>
+              </select>
+            </label>
             {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
-            {phase === "sent" ? (
+            {phase === "customer-sent" ? (
+              <>
+                <p>Customer copy sent to RawBT. When it has completely finished printing, tap below to start your 3-second tear-off pause.</p>
+                <div className="actions">
+                  <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
+                  <button className="secondary" onClick={() => launchRawBt(1)}>Retry customer copy</button>
+                  <button className="primary" onClick={startTearOff}>Customer copy finished</button>
+                </div>
+              </>
+            ) : phase === "tear-wait" ? (
+              <p role="status" aria-live="polite"><strong>Tear off customer copy — {secondsLeft} second{secondsLeft === 1 ? "" : "s"}</strong></p>
+            ) : phase === "staff-ready" ? (
+              <>
+                <p>Ready to print the staff copy. Tap once when the paper is clear. No print preview.</p>
+                <div className="actions">
+                  <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
+                  <button className="primary" onClick={() => launchRawBt(2)}><Printer size={17} /> Print staff copy</button>
+                </div>
+              </>
+            ) : phase === "sent" ? (
               <>
                 <p>RawBT launch requested. Check both printed QR codes before confirming. If they are unreadable, change QR print clarity and retry. This browser cannot verify physical printing.</p>
                 <div className="actions">
-                  <button className="secondary" onClick={() => setPhase("ready")}>Retry / adjust QR</button>
+                  {tearOff && <button className="secondary" onClick={() => setPhase("staff-ready")}>Retry staff copy</button>}
+                  <button className="secondary" onClick={() => setPhase("ready")}>{tearOff ? "Restart both copies" : "Retry / adjust QR"}</button>
                   <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> Yes, both printed</button>
                 </div>
               </>
@@ -345,7 +397,7 @@ export function PosReceiptPrint({ data, onClose }) {
               <div className="actions">
                 <button className="secondary" onClick={() => onClose(false)}>Close for now</button>
                 <button className="secondary" onClick={() => { window.location.href = testRawBtIntent(); }}>Test print</button>
-                <button className="primary" onClick={launchRawBt}><Printer size={17} /> Print with RawBT</button>
+                <button className="primary" onClick={() => launchRawBt()}><Printer size={17} /> {tearOff ? "Print customer copy" : "Print with RawBT"}</button>
               </div>
             )}
           </div>
