@@ -37,8 +37,8 @@ staffReceipts.post("/:id/staff-receipt", async (req, res) => {
   });
 
   const base = (process.env.APP_URL || "http://localhost:5173").replace(/\/+$/, "");
-  const trackingUrl = `${base}/track/${result.trackingToken}`;
-  const staffWorkflowUrl = `${base}/scan/${result.trackingToken}`;
+  const trackingUrl = `${base}${req.tenantPath || ""}/track/${result.trackingToken}`;
+  const staffWorkflowUrl = `${base}${req.tenantPath || ""}/scan/${result.trackingToken}`;
   const customerQr = await QRCode.toDataURL(trackingUrl, {
     scale: 8,
     margin: 4,
