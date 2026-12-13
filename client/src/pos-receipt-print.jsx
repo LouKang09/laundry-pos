@@ -117,7 +117,7 @@ function thermalLines(value, columns) {
     return lines;
   });
 }
-function thermalQr(matrix, width = 384) {
+function thermalQr(matrix, width = 384, compensation = 1) {
   // Use whole printer dots per QR module, not antialiased browser pixels.
   const n = matrix?.length;
   if (!n || n < 21 || n > 177 || (n - 21) % 4 !== 0 ||
@@ -143,10 +143,33 @@ function thermalQr(matrix, width = 384) {
       }
     }
   }
+  // Thermal dot gain: heat spreads into white modules on inexpensive printers.
+  // Erode only the black/white boundary, not every individual module. Connected
+  // black modules remain connected, and the four-module quiet zone stays white.
+  // Keep at least three dots across an isolated black module.
+  const radius = Math.min(Math.max(0, compensation), Math.floor((scale - 3) / 2));
+  let raster = pixels;
+  if (radius > 0) {
+    raster = new Uint8Array(pixels.length);
+    const isBlack = (x, y) => x >= 0 && x < width && y >= 0 && y < height &&
+      Boolean(pixels[y * stride + (x >> 3)] & (128 >> (x & 7)));
+    for (let y = top; y < top + n * scale; y++) {
+      for (let x = left; x < left + n * scale; x++) {
+        if (!isBlack(x, y)) continue;
+        let keep = true;
+        for (let dy = -radius; dy <= radius && keep; dy++) {
+          for (let dx = -radius; dx <= radius; dx++) {
+            if (!isBlack(x + dx, y + dy)) { keep = false; break; }
+          }
+        }
+        if (keep) raster[y * stride + (x >> 3)] |= 128 >> (x & 7);
+      }
+    }
+  }
   // GS v 0: normal-size, 1-bit monochrome raster (no grayscale/dithering).
-  return [29, 118, 48, 0, stride & 255, stride >> 8, height & 255, height >> 8, ...pixels];
+  return [29, 118, 48, 0, stride & 255, stride >> 8, height & 255, height >> 8, ...raster];
 }
-function rawBtIntent(order, width = 384) {
+function rawBtIntent(order, width = 384, compensation = 1) {
   const cols = width === 576 ? 48 : 32;
   const bytes = [27, 64, 27, 97, 0];
   const line = (value = "") => {
@@ -199,7 +222,7 @@ function rawBtIntent(order, width = 384) {
     line(date(order.estimatedFrom) + " - " + date(order.estimatedTo));
     line("Timing may change.");
     align(0);
-    bytes.push(...thermalQr(customer ? order.customerQrMatrix : order.staffQrMatrix, width));
+    bytes.push(...thermalQr(customer ? order.customerQrMatrix : order.staffQrMatrix, width, compensation));
     line(); align(1);
     line(customer ? "Scan QR to check laundry status. Keep this copy for pickup." : "Staff: scan workflow QR while signed in to advance the next phase.");
     align(0); line(); line(); line();
@@ -221,10 +244,16 @@ export function PosReceiptPrint({ data, onClose }) {
   const [width, setWidth] = useState(() => {
     try { return localStorage.getItem("laundry.receipt.paper") === "80" ? 576 : 384; } catch { return 384; }
   });
+  const [compensation, setCompensation] = useState(() => {
+    try {
+      const saved = localStorage.getItem("laundry.receipt.qrCompensation");
+      return saved === "0" ? 0 : saved === "2" ? 2 : 1;
+    } catch { return 1; }
+  });
   const autoAttempt = useRef(false);
   function launchRawBt() {
     try {
-      const intent = rawBtIntent(data, width);
+      const intent = rawBtIntent(data, width, compensation);
       setPrintError("");
       setPhase("sent");
       window.location.href = intent;
@@ -292,12 +321,23 @@ export function PosReceiptPrint({ data, onClose }) {
                 <option value={576}>80 mm</option>
               </select>
             </label>
+            <label>QR print clarity{" "}
+              <select value={compensation} onChange={e => {
+                const next = Number(e.target.value);
+                setCompensation(next);
+                try { localStorage.setItem("laundry.receipt.qrCompensation", String(next)); } catch {}
+              }}>
+                <option value={1}>Enhanced (recommended)</option>
+                <option value={2}>Extra light (for merging dots)</option>
+                <option value={0}>Original (no compensation)</option>
+              </select>
+            </label>
             {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
             {phase === "sent" ? (
               <>
-                <p>RawBT launch requested. Check that both copies printed before retrying. This browser cannot verify physical printing.</p>
+                <p>RawBT launch requested. Check both printed QR codes before confirming. If they are unreadable, change QR print clarity and retry. This browser cannot verify physical printing.</p>
                 <div className="actions">
-                  <button className="secondary" onClick={() => setPhase("ready")}>No — printer failed</button>
+                  <button className="secondary" onClick={() => setPhase("ready")}>Retry / adjust QR</button>
                   <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> Yes, both printed</button>
                 </div>
               </>
