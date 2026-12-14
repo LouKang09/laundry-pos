@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Printer } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Printer, Settings2, X, Monitor, Smartphone } from "lucide-react";
+import { createPortal } from "react-dom";
 import { OFFICIAL_LOGO } from "./brand";
 import { cash, date } from "./ui";
 import { paymentLabel, paymentArrangementLabel } from "./payment-flow";
@@ -86,14 +87,17 @@ function ReceiptCopy({ data: order, copy }) {
 }
 
 // Direct Android printing: individual receipt jobs for a manual tear-off pause, or a combined job.
-const PRINT_METHOD_KEY = "laundry.receipt.printMethod";
+const isAndroid = /Android/i.test(navigator.userAgent);
+const PRINT_METHOD_KEY = isAndroid ? "laundry.receipt.printMethod" : "laundry.receipt.desktopPrintMethod.v2";
 function preferredMethod() {
   try {
     const saved = localStorage.getItem(PRINT_METHOD_KEY);
-    if (saved === "serial" || saved === "browser" || saved === "rawbt-manual") return saved;
-    if (saved === "rawbt") return navigator.serial ? "serial" : "rawbt-manual";
+    if (saved === "browser") return saved;
+    if (saved === "serial" && navigator.serial) return saved;
+    if (isAndroid && saved === "rawbt-manual") return saved;
+    if (isAndroid && saved === "rawbt") return navigator.serial ? "serial" : "rawbt-manual";
   } catch {}
-  return /Android/i.test(navigator.userAgent) ? (navigator.serial ? "serial" : "rawbt-manual") : "browser";
+  return isAndroid ? (navigator.serial ? "serial" : "rawbt-manual") : "browser";
 }
 function rememberMethod(method) {
   try { localStorage.setItem(PRINT_METHOD_KEY, method); } catch {}
@@ -244,7 +248,7 @@ function testRawBtIntent() {
 
 // Direct SPP uses the exact same ESC/POS payload as the working Android bridge.
 const SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
-const SERIAL_KEY = "laundry.receipt.bluetoothGranted";
+const SERIAL_KEY = isAndroid ? "laundry.receipt.bluetoothGranted" : "laundry.receipt.desktopSerialGranted.v2";
 let chosenPort = null;
 let serialBusy = false;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -263,7 +267,7 @@ async function rememberedPort() {
   const bluetooth = granted.filter(isBluetoothPort);
   // Android implementations may omit Bluetooth metadata on granted ports.
   // Reuse only an explicitly authorized, unique port.
-  const ports = bluetooth.length ? bluetooth : (/Android/i.test(navigator.userAgent) ? granted : []);
+  const ports = granted.length === 1 ? granted : (isAndroid ? bluetooth : []);
   // Never guess if multiple paired printers are authorized.
   return ports.length === 1 ? (chosenPort = ports[0]) : null;
 }
@@ -295,7 +299,7 @@ async function writeReceipt(writer, bytes) {
 
 export function PosReceiptPrint({ data, onClose }) {
   const [method, setMethod] = useState(preferredMethod);
-  const [phase, setPhase] = useState(() => preferredMethod() === "browser" ? "printing" : "ready");
+  const [phase, setPhase] = useState("ready");
   const [printError, setPrintError] = useState("");
   const [status, setStatus] = useState("");
   const [width, setWidth] = useState(() => {
@@ -315,7 +319,7 @@ export function PosReceiptPrint({ data, onClose }) {
   async function directPrint(copy = 0, choose = false) {
     if (active.current || serialBusy) return;
     if (!navigator.serial) {
-      setPrintError("Direct Bluetooth is unavailable in this browser. Update Chrome or use the compatibility printer.");
+      setPrintError("Direct serial access is unavailable in this browser. Use System printer (works across browsers).");
       return;
     }
     active.current = true;
@@ -329,14 +333,14 @@ export function PosReceiptPrint({ data, onClose }) {
     try {
       // requestPort must be invoked from the user's tap, before any await.
       if (choose) {
-        port = await navigator.serial.requestPort();
+        port = await navigator.serial.requestPort(isAndroid ? {} : { allowedBluetoothServiceClassIds: [SPP_UUID] });
         chosenPort = port;
         try { localStorage.setItem(SERIAL_KEY, "yes"); } catch {}
       } else {
         port = await rememberedPort();
       }
       if (!port) {
-        setStatus("Choose your paired printer once to enable automatic printing. If the list is empty, open Printer settings for help.");
+        setStatus("Choose your paired printer or its verified outgoing COM port once. If it is missing, use System printer or see Printer settings.");
         setShowSettings(true);
         setPhase("ready");
         return;
@@ -366,8 +370,8 @@ export function PosReceiptPrint({ data, onClose }) {
       }
       setPrintError(startedCopy
         ? "Print interrupted on the " + (startedCopy === 1 ? "customer" : "staff") + " copy. Check the paper before reprinting; a partial copy may exist."
-        : error.name === "NotFoundError" ? "No printer selected. If BT-58D is missing from the list, check Chrome Nearby devices permission and restart Chrome with Bluetooth already on."
-        : error.name === "SecurityError" || error.name === "NotAllowedError" ? "Chrome could not access Bluetooth. Allow Nearby devices in Android settings and allow serial-port access for this site."
+        : error.name === "NotFoundError" ? (isAndroid ? "No printer selected. Check Android Nearby devices permission and pair BT-58D." : "No port selected. Pair BT-58D in Windows, verify its outgoing COM port, or use System printer.")
+        : error.name === "SecurityError" || error.name === "NotAllowedError" ? (isAndroid ? "Allow Nearby devices and serial-port access for this site." : "Serial access was denied. Use System printer, or allow serial access for this site.")
         : "Could not connect: " + (error.message || "Check Bluetooth and close other printer apps."));
       setStatus("");
     } finally {
@@ -400,7 +404,7 @@ export function PosReceiptPrint({ data, onClose }) {
   }, [method, phase]);
   useEffect(() => {
     if (method !== "browser" || phase !== "printing") return undefined;
-    const afterPrint = () => setPhase("confirm");
+    const afterPrint = () => { setPhase("confirm"); setStatus("Print dialog closed. Check the paper before confirming or reprinting."); };
     window.addEventListener("afterprint", afterPrint);
     const timer = window.setTimeout(() => {
       try { window.print(); }
@@ -423,66 +427,77 @@ export function PosReceiptPrint({ data, onClose }) {
   function printCopy(copy) {
     if (method === "serial") directPrint(copy);
     else if (method === "rawbt-manual") compatibilityPrint(copy);
-    else { setBrowserCopy(copy); setPhase("printing"); }
+    else { setPrintError(""); setStatus(""); setBrowserCopy(copy); setPhase("printing"); }
   }
-  return (
-    <div className="pos-print-overlay">
-      <div className="pos-print-controls">
-        <div className="pos-print-instructions">
-          <Printer size={20} />
-          <div><strong>Print receipt</strong><small>{data.orderNumber} · Customer and staff copies</small></div>
-          <button className="secondary" disabled={busy} onClick={() => setShowSettings(v => !v)}>Printer settings</button>
+  const methodLabel = method === "browser" ? "System printer" : method === "serial" ? "Direct Bluetooth / serial" : "Android printer app";
+  return createPortal(
+    <div className="pos-print-overlay" data-paper={width === 576 ? "80" : "58"}>
+      <div className="pos-print-controls" role="dialog" aria-label="Print receipt" aria-modal="true">
+        <header className="pos-print-instructions">
+          <span className="pos-print-icon"><Printer size={23} /></span>
+          <div className="pos-print-title"><strong>Print receipt</strong><small>{data.orderNumber} · Customer &amp; staff copies</small></div>
+          <button type="button" className="secondary pos-print-settings-toggle" disabled={busy || phase === "printing"} aria-expanded={showSettings} onClick={() => setShowSettings(v => !v)}><Settings2 size={17} /> Settings</button>
+          <button type="button" className="pos-print-close" disabled={busy || phase === "printing"} aria-label="Close receipt" onClick={() => onClose(false)}><X size={21}/></button>
+        </header>
+        <div className="pos-print-summary">
+          {isAndroid ? <Smartphone size={19}/> : <Monitor size={19}/>}
+          <div><strong>{methodLabel}</strong><small>{width === 576 ? "80" : "58"} mm thermal paper · {method === "browser" ? "Choose your installed printer in the print dialog" : method === "serial" ? "Direct ESC/POS connection" : "Android compatibility mode"}</small></div>
         </div>
         {showSettings && (
-          <div className="pos-print-feedback">
-            <label>Printer method{" "}
-              <select value={method} disabled={busy} onChange={e => changeMethod(e.target.value)}>
-                <option value="serial" disabled={!navigator.serial}>Direct Bluetooth</option>
-                <option value="rawbt-manual">Compatibility printer (RawBT)</option>
-                <option value="browser">Standard printing</option>
-              </select>
-            </label>
-            <label>Paper size{" "}
-              <select value={width} disabled={busy} onChange={e => {
-                const next = Number(e.target.value); setWidth(next);
-                try { localStorage.setItem("laundry.receipt.paper", next === 576 ? "80" : "58"); } catch {}
-              }}><option value={384}>58 mm</option><option value={576}>80 mm</option></select>
-            </label>
-            <label>QR print clarity{" "}
-              <select value={compensation} disabled={busy} onChange={e => {
-                const next = Number(e.target.value); setCompensation(next);
-                try { localStorage.setItem("laundry.receipt.qrCompensation", String(next)); } catch {}
-              }}>
-                <option value={1}>Enhanced (recommended)</option><option value={2}>Extra light</option><option value={0}>Original</option>
-              </select>
-            </label>
-            {method === "serial" && <>
-              <p className="muted">Choose BT-58D in Chrome's device list, not the printer-method menu. If it is missing: turn on Bluetooth, allow Nearby devices for Chrome in Android Settings, close RawBT, then force-stop and reopen Chrome. Pair the printer again if needed.</p>
-              <button className="secondary" disabled={busy} onClick={() => directPrint(0, true)}>Choose printer &amp; print</button>
-              <a href="https://support.google.com/chrome/answer/12576972" target="_blank" rel="noreferrer">Bluetooth and serial permission help</a>
-            </>}
-            {method === "rawbt-manual" && <p className="muted">Compatibility mode opens RawBT, which controls its own printer selection. It prints both copies continuously. For automatic separation without RawBT, use Direct Bluetooth when Chrome detects the printer.</p>}
-          </div>
+          <section className="pos-print-feedback" aria-label="Printer settings">
+            <div className="pos-print-settings-grid">
+              <label><span>Printer method</span>
+                <select value={method} disabled={busy} onChange={e => changeMethod(e.target.value)}>
+                  <option value="browser">System printer (all major browsers)</option>
+                  <option value="serial" disabled={!navigator.serial}>Direct Bluetooth / serial</option>
+                  {isAndroid && <option value="rawbt-manual">Android compatibility printer</option>}
+                </select>
+              </label>
+              <label><span>Paper size</span>
+                <select value={width} disabled={busy} onChange={e => {
+                  const next = Number(e.target.value); setWidth(next);
+                  try { localStorage.setItem("laundry.receipt.paper", next === 576 ? "80" : "58"); } catch {}
+                }}><option value={384}>58 mm</option><option value={576}>80 mm</option></select>
+              </label>
+              {method !== "browser" && <label><span>QR print clarity</span>
+                <select value={compensation} disabled={busy} onChange={e => {
+                  const next = Number(e.target.value); setCompensation(next);
+                  try { localStorage.setItem("laundry.receipt.qrCompensation", String(next)); } catch {}
+                }}><option value={1}>Enhanced (recommended)</option><option value={2}>Extra light</option><option value={0}>Original</option></select>
+              </label>}
+            </div>
+            {method === "browser" && <div className="pos-print-help">
+              <strong>Printer not listed?</strong>
+              <p>{isAndroid ? "Install or enable a compatible Android print service." : "Pair or connect your printer in your computer settings, install the manufacturer’s thermal printer driver, and print a system test page. On Windows: Settings → Bluetooth & devices → Printers & scanners. A paired Bluetooth device is not necessarily an installed printer."}</p>
+              <p>In the print dialog choose your thermal printer, match the paper width, use 100% scale and turn off headers and footers. Both copies are separate print pages.</p>
+              {!isAndroid && <a href="https://support.microsoft.com/en-us/windows/hardware/printer/download-and-install-the-latest-printer-drivers" target="_blank" rel="noreferrer">Windows printer setup help</a>}
+            </div>}
+            {method === "serial" && <div className="pos-print-help">
+              <strong>Connect your thermal printer</strong>
+              <p>{isAndroid ? "Pair BT-58D, allow Nearby devices for your browser and close other printer apps before connecting." : "Pair BT-58D in Windows and check More Bluetooth settings → COM Ports for its outgoing port. Select only that verified port, not an arbitrary general adapter. Disconnect the phone from the printer first if it is still connected."}</p>
+              <p>Direct printing requires a supported browser. If the port is not available, switch to System printer.</p>
+              <button type="button" className="secondary" disabled={busy} onClick={() => directPrint(0, true)}>Choose port &amp; print</button>
+            </div>}
+            {method === "rawbt-manual" && <div className="pos-print-help"><p>Compatibility mode opens the Android printer app, which controls printer selection. Both copies print continuously.</p></div>}
+          </section>
         )}
-        {printError && <p role="alert"><AlertTriangle size={18} /> {printError}</p>}
-        {status && <p role="status" aria-live="polite"><strong>{status}</strong></p>}
-        {busy ? <p className="muted">Keep this page open until printing finishes.</p> :
-          phase === "printing" ? <button className="secondary" onClick={() => setPhase("confirm")}>I closed the print dialog</button> :
-          <div className="actions" style={{ flexWrap: "wrap" }}>
-            {phase === "ready" || phase === "error" ? <>
-              {method === "serial" && <button className="secondary" onClick={() => directPrint(0, true)}>Connect printer &amp; print</button>}
-              <button className="primary" onClick={() => printCopy(0)}><Printer size={17} /> Print</button>
-            </> : <button className="primary" onClick={() => onClose(true)}><CheckCircle2 size={17} /> Confirm printed</button>}
-            <button className="secondary" onClick={() => printCopy(1)}><Printer size={17} /> Reprint customer copy</button>
-            <button className="secondary" onClick={() => printCopy(2)}><Printer size={17} /> Reprint staff copy</button>
-            <button className="secondary" onClick={() => onClose(false)}>Close</button>
+        {printError && <div className="pos-print-message pos-print-error" role="alert"><AlertTriangle size={19}/><span>{printError}</span></div>}
+        {status && <div className="pos-print-message" role="status" aria-live="polite"><span>{status}</span></div>}
+        {busy ? <p className="pos-print-wait">Keep this page open until the print jobs are sent.</p> :
+          phase === "printing" ? <div className="pos-print-actions"><button className="secondary" onClick={() => { setPhase("confirm"); setStatus("Check your receipts before confirming."); }}>I closed the print dialog</button></div> :
+          <div className="pos-print-actions">
+            {phase === "ready" || phase === "error" ?
+              <button className="primary pos-print-main-action" onClick={() => printCopy(0)}><Printer size={18}/> Print both copies</button> :
+              <button className="primary pos-print-main-action" onClick={() => onClose(true)}><CheckCircle2 size={18}/> Confirm printed</button>}
+            <button className="secondary" onClick={() => printCopy(1)}><Printer size={16}/> Reprint customer copy</button>
+            <button className="secondary" onClick={() => printCopy(2)}><Printer size={16}/> Reprint staff copy</button>
           </div>
         }
       </div>
-      {method === "browser" && <div className="pos-print-pages">
+      {method === "browser" && <div className="pos-print-pages" aria-label="Receipt preview">
         {browserCopy !== 2 && <ReceiptCopy data={data} copy={1} />}
         {browserCopy !== 1 && <ReceiptCopy data={data} copy={2} />}
       </div>}
-    </div>
+    </div>, document.body
   );
 }
